@@ -25,7 +25,7 @@ const artistSchema = new mongoose.Schema(
   {
     spotifyId: { type: String, unique: true, required: true },
     artist: { type: String, required: true },
-    followers: { type: Number},
+    followers: { type: Number },
     listeners: { type: Number, required: true },
     image_url: { type: String, required: true },
     updatedAt: { type: Date, default: Date.now },
@@ -51,7 +51,6 @@ async function scrapeMonthlyListeners(
   page: Page
 ): Promise<number | null> {
   try {
-    // console.log(`[OYENTES] Navegando a: ${url}`);
     await page.goto(url, { waitUntil: "networkidle2", timeout: 60000 });
 
     await new Promise((resolve) => setTimeout(resolve, 3000));
@@ -136,9 +135,18 @@ async function main() {
 
     browser = await launch({
       headless: true,
-      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+      args: [
+        "--no-sandbox",
+        "--disable-setuid-sandbox",
+        "--disable-dev-shm-usage",
+      ],
     });
     const page = await browser.newPage();
+
+    await page.setUserAgent(
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    );
+    await page.setExtraHTTPHeaders({ "Accept-Language": "es-AR,es;q=0.9" });
 
     for (const url of spotifyArtistsList) {
       const api = await getArtistFromAPI(url);

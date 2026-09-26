@@ -4,8 +4,13 @@ import Leaderboard from "@/components/Leaderboard";
 import { useInitialArtists } from "@/hooks/useInitialArtists";
 
 const Lost = () => {
-  const { setHasUserLost, setHasGameStarted, score, setScore, setPendingBestScore } =
-    useContext(GameContext);
+  const {
+    setHasUserLost,
+    setHasGameStarted,
+    score,
+    setScore,
+    setPendingBestScore,
+  } = useContext(GameContext);
   const { initializeArtists } = useInitialArtists();
 
   useEffect(() => {
@@ -51,21 +56,6 @@ const Lost = () => {
         <div className="mt-6 w-full max-w-xs">
           <Leaderboard currentScore={score} />
         </div>
-      </div>
-
-      {/* Footer con Alias MP */}
-      <div className="absolute bottom-4 flex flex-col items-center text-center">
-        <img
-          src="https://http2.mlstatic.com/D_NQ_NP_774991-MLA74959264979_032024-F.jpg"
-          alt="Mercado Pago Logo"
-          className="mb-2 h-10 w-auto transition-transform duration-300 hover:scale-110"
-        />
-        <p className="text-base text-gray-200 sm:text-lg">
-          Alias MP:{" "}
-          <span className="font-mono font-bold text-blue-400 transition-colors duration-300 hover:text-blue-300">
-            THEOJORGE
-          </span>
-        </p>
       </div>
     </div>
   );

@@ -6,6 +6,16 @@ import { launch, Page } from "puppeteer";
 
 dotenv.config();
 
+interface ArtistApiData {
+  spotifyId: string;
+  artist: string;
+  image_url: string;
+}
+
+interface ArtistDocument extends ArtistApiData {
+  listeners: number;
+}
+
 const connectDB = async () => {
   try {
     const mongoUri = process.env.MONGODB_URI || process.env.VITE_MONGODB_URI;
@@ -87,7 +97,7 @@ async function scrapeMonthlyListeners(
   }
 }
 
-async function getArtistFromAPI(url: string) {
+async function getArtistFromAPI(url: string): Promise<ArtistApiData | null> {
   try {
     const id = url.split("/artist/")[1].split("?")[0];
 
@@ -110,13 +120,13 @@ async function getArtistFromAPI(url: string) {
       artist: body.name,
       image_url: body.images?.[0]?.url || "",
     };
-  } catch (e: any) {
-    console.error(`[ERROR] CATCH:`, e?.message);
+  } catch (e: unknown) {
+    console.error(`[ERROR] CATCH:`, e instanceof Error ? e.message : String(e));
     return null;
   }
 }
 
-async function saveToDatabase(data: any) {
+async function saveToDatabase(data: ArtistDocument) {
   await ArtistModel.findOneAndUpdate(
     { spotifyId: data.spotifyId },
     { $set: data, updatedAt: new Date() },

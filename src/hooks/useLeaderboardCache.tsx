@@ -1,9 +1,9 @@
 import { useState, useEffect, useCallback } from "react";
 
 interface LeaderboardEntry {
-  userId: string;
   username: string;
   score: number;
+  isCurrentUser: boolean;
 }
 
 interface UserInfo {
@@ -20,26 +20,36 @@ interface LeaderboardResponse {
   userInfo: UserInfo | null;
 }
 
-// Leer caché de localStorage de forma segura (para estado inicial síncrono)
-const readCachedLeaderboard = (): LeaderboardEntry[] => {
-  try {
-    const cached = localStorage.getItem("cached-leaderboard");
-    return cached ? JSON.parse(cached) : [];
-  } catch {
-    return [];
-  }
-};
+// Claves versionadas para no leer entradas viejas con otro formato
+const LEADERBOARD_CACHE_KEY = "cached-leaderboard-v2";
+const USER_INFO_CACHE_KEY = "cached-userinfo-v2";
+const TIMESTAMP_CACHE_KEY = "leaderboard-timestamp-v2";
+const CACHE_TTL = 5 * 60 * 1000;
 
-const readCachedUserInfo = (): UserInfo | null => {
+const parseJsonSafely = (raw: string | null): unknown => {
+  if (!raw) {
+    return null;
+  }
+
   try {
-    const cached = localStorage.getItem("cached-userinfo");
-    return cached ? JSON.parse(cached) : null;
+    return JSON.parse(raw);
   } catch {
     return null;
   }
 };
 
-export const useLeaderboardCache = () => {
+// Leer caché de localStorage de forma segura (para estado inicial síncrono)
+const readCachedLeaderboard = (): LeaderboardEntry[] => {
+  const parsed = parseJsonSafely(localStorage.getItem(LEADERBOARD_CACHE_KEY));
+  return Array.isArray(parsed) ? (parsed as LeaderboardEntry[]) : [];
+};
+
+const readCachedUserInfo = (): UserInfo | null => {
+  const parsed = parseJsonSafely(localStorage.getItem(USER_INFO_CACHE_KEY));
+  return parsed && typeof parsed === "object" ? (parsed as UserInfo) : null;
+};
+
+export const useLeaderboardCache = (userId?: string) => {
   // Estado inicial desde localStorage: la tabla renderiza al instante
   // sin parpadear vacía al montar (ej: entrar a la pantalla de Lost)
   const [cachedLeaderboard, setCachedLeaderboard] = useState<
@@ -53,7 +63,7 @@ export const useLeaderboardCache = () => {
     try {
       console.log("[LeaderboardCache] Cargando leaderboard desde API...");
       const url = userId
-        ? `/api/leaderboard?userId=${userId}`
+        ? `/api/leaderboard?userId=${encodeURIComponent(userId)}`
         : "/api/leaderboard";
       const response = await fetch(url);
 
@@ -68,10 +78,18 @@ export const useLeaderboardCache = () => {
 
       // Guardar en localStorage
       localStorage.setItem(
-        "cached-leaderboard",
+        LEADERBOARD_CACHE_KEY,
         JSON.stringify(data.leaderboard)
       );
-      localStorage.setItem("leaderboard-timestamp", Date.now().toString());
+      localStorage.setItem(TIMESTAMP_CACHE_KEY, Date.now().toString());
+      if (data.userInfo) {
+        localStorage.setItem(
+          USER_INFO_CACHE_KEY,
+          JSON.stringify(data.userInfo)
+        );
+      } else {
+        localStorage.removeItem(USER_INFO_CACHE_KEY);
+      }
 
       setCachedLeaderboard(data.leaderboard);
       setUserInfo(data.userInfo);
@@ -82,9 +100,8 @@ export const useLeaderboardCache = () => {
       console.error("[LeaderboardCache] Error cargando leaderboard:", error);
       setIsLoaded(true);
       // Nunca vaciar la tabla: mantener los datos en caché que ya se están mostrando
-      const fallbackLeaderboard = readCachedLeaderboard();
       return {
-        leaderboard: fallbackLeaderboard,
+        leaderboard: readCachedLeaderboard(),
         userInfo: readCachedUserInfo(),
       };
     }
@@ -93,31 +110,25 @@ export const useLeaderboardCache = () => {
   // Obtener leaderboard desde caché o cargar si es necesario
   const getLeaderboard = useCallback(
     async (forceRefresh = false, userId?: string) => {
-      const cached = localStorage.getItem("cached-leaderboard");
-      const timestamp = localStorage.getItem("leaderboard-timestamp");
-      const cachedUserInfo = localStorage.getItem("cached-userinfo");
+      const cached = localStorage.getItem(LEADERBOARD_CACHE_KEY);
+      const timestamp = localStorage.getItem(TIMESTAMP_CACHE_KEY);
+      const cachedUserInfo = readCachedUserInfo();
 
-      // Si hay caché y no es muy viejo (5 minutos), usarlo
-      if (!forceRefresh && cached && timestamp) {
-        const age = Date.now() - parseInt(timestamp);
-        const fiveMinutes = 5 * 60 * 1000;
+      // Si hay caché fresco (y tenemos la info del usuario si se pidió), usarlo
+      if (!forceRefresh && cached && timestamp && (!userId || cachedUserInfo)) {
+        const age = Date.now() - parseInt(timestamp, 10);
+        const parsedCached = parseJsonSafely(cached);
 
-        if (age < fiveMinutes) {
+        if (age >= 0 && age < CACHE_TTL && Array.isArray(parsedCached)) {
           console.log(
             "[LeaderboardCache] Usando leaderboard desde localStorage"
           );
-          setCachedLeaderboard(JSON.parse(cached));
-          if (cachedUserInfo) {
-            try {
-              setUserInfo(JSON.parse(cachedUserInfo));
-            } catch {
-              // ignore
-            }
-          }
+          setCachedLeaderboard(parsedCached as LeaderboardEntry[]);
+          setUserInfo(cachedUserInfo);
           setIsLoaded(true);
           return {
-            leaderboard: JSON.parse(cached),
-            userInfo: cachedUserInfo ? JSON.parse(cachedUserInfo) : null,
+            leaderboard: parsedCached as LeaderboardEntry[],
+            userInfo: cachedUserInfo,
           };
         }
       }
@@ -136,29 +147,31 @@ export const useLeaderboardCache = () => {
 
       // Guardar userInfo en localStorage
       if (newUserInfo) {
-        localStorage.setItem("cached-userinfo", JSON.stringify(newUserInfo));
+        localStorage.setItem(USER_INFO_CACHE_KEY, JSON.stringify(newUserInfo));
       } else {
-        localStorage.removeItem("cached-userinfo");
+        localStorage.removeItem(USER_INFO_CACHE_KEY);
       }
 
       // Si también se proporciona el leaderboard, actualizarlo
       if (newLeaderboard) {
         setCachedLeaderboard(newLeaderboard);
         localStorage.setItem(
-          "cached-leaderboard",
+          LEADERBOARD_CACHE_KEY,
           JSON.stringify(newLeaderboard)
         );
-        localStorage.setItem("leaderboard-timestamp", Date.now().toString());
+        localStorage.setItem(TIMESTAMP_CACHE_KEY, Date.now().toString());
       }
     },
     []
   );
 
-  // Revalidar al montar: si el caché es viejo (>5 min) refresca en background.
-  // La tabla ya mostró los datos cacheados, así que nunca queda vacía.
+  // Revalidar cuando llega el userId (necesario para calcular posición y
+  // si puede recomendar). Si el caché es viejo (>5 min) refresca en background.
   useEffect(() => {
-    getLeaderboard();
-  }, []);
+    if (userId) {
+      getLeaderboard(false, userId);
+    }
+  }, [getLeaderboard, userId]);
 
   return {
     cachedLeaderboard,

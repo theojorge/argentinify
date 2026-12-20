@@ -4,9 +4,9 @@ import { useContext } from "react";
 import { GameContext } from "@/App";
 
 interface LeaderboardEntry {
-  userId: string;
   username: string;
   score: number;
+  isCurrentUser: boolean;
 }
 
 interface LeaderboardProps {
@@ -16,12 +16,8 @@ interface LeaderboardProps {
 const Leaderboard: React.FC<LeaderboardProps> = ({ currentScore }) => {
   const { userId, pendingBestScore, setPendingBestScore } =
     useContext(GameContext);
-  const {
-    cachedLeaderboard,
-    userInfo,
-    getLeaderboard,
-    updateUserInfo,
-  } = useLeaderboardCache();
+  const { cachedLeaderboard, userInfo, updateUserInfo } =
+    useLeaderboardCache(userId);
   const [username, setUsername] = useState("");
   const [showUsernameInput, setShowUsernameInput] = useState(false);
   const [scoreToSubmit, setScoreToSubmit] = useState<number | null>(null);
@@ -171,16 +167,22 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ currentScore }) => {
     // Priorizar userInfo
     if (userInfo && userInfo.username) {
       setUsername(userInfo.username);
-    } else if (cachedLeaderboard.length > 0 && userId) {
+    } else if (cachedLeaderboard.length > 0) {
       // Fallback: buscar en leaderboard si userInfo no está disponible
-      const userEntry = cachedLeaderboard.find(
-        (score) => score.userId === userId
-      );
+      const userEntry = cachedLeaderboard.find((entry) => entry.isCurrentUser);
       if (userEntry && userEntry.username) {
         setUsername(userEntry.username);
       }
     }
-  }, [cachedLeaderboard, userId, userInfo]);
+  }, [cachedLeaderboard, userInfo]);
+
+  // Restaurar el formulario de recomendación al recargar si el usuario
+  // sigue en el top 10 y todavía no recomendó
+  useEffect(() => {
+    if (userInfo?.isInTop10 && userInfo.canRecommend) {
+      setshowRecommend(true);
+    }
+  }, [userInfo]);
 
   // Verificar si currentScore supera highScore y mostrar el input
   useEffect(() => {
@@ -239,7 +241,7 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ currentScore }) => {
       const userInTop10 = updatedScores.userInfo?.isInTop10 ?? false;
 
       setShowUsernameInput(false);
-      setUsername("");
+      setUsername(updatedScores.userInfo?.username || username);
       setScoreToSubmit(null);
       setPendingBestScore(null);
 
@@ -280,7 +282,7 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ currentScore }) => {
         },
         body: JSON.stringify({
           userId,
-          username: username || "Anónimo",
+          username: userInfo?.username || username || "Anónimo",
           artistName: artistRecommendation.trim(),
         }),
       });
@@ -290,6 +292,9 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ currentScore }) => {
         setArtistRecommendation("");
         setShowRecommendationForm(false);
         setshowRecommend(false);
+        if (userInfo) {
+          updateUserInfo({ ...userInfo, canRecommend: false });
+        }
         console.log("[Leaderboard] Recomendación enviada exitosamente");
 
         // Limpiar mensaje después de 3 segundos
@@ -319,12 +324,12 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ currentScore }) => {
       <h2 style={styles.title}>Tabla de Líderes</h2>
       {/* Mostrar siempre el leaderboard */}
       <ul style={styles.list}>
-        {cachedLeaderboard.map((score: LeaderboardEntry) => (
+        {cachedLeaderboard.map((entry: LeaderboardEntry, index: number) => (
           <li
-            key={score.userId}
+            key={`${entry.username}-${entry.score}-${index}`}
             style={{
               ...styles.listItem,
-              ...(score.userId === userId
+              ...(entry.isCurrentUser
                 ? {
                     backgroundColor: "rgba(59, 130, 246, 0.2)",
                     border: "1px solid rgba(59, 130, 246, 0.5)",
@@ -333,10 +338,10 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ currentScore }) => {
                 : {}),
             }}
           >
-            <span style={score.userId === userId ? { color: "#3b82f6" } : {}}>
-              {score.username}
+            <span style={entry.isCurrentUser ? { color: "#3b82f6" } : {}}>
+              {entry.username}
             </span>
-            <span>{score.score}</span>
+            <span>{entry.score}</span>
           </li>
         ))}
       </ul>

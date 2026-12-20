@@ -1,19 +1,15 @@
 import { BsSpotify } from "react-icons/bs";
 import { GameContext } from "@/App";
 import { useContext, useEffect } from "react";
-import { useInitialArtists } from "@/hooks/useInitialArtists";
-//import { getArtistList } from "@/utils/Artist";
-import { useLeaderboardCache } from "@/hooks/useLeaderboardCache";
+
 const Home = () => {
-  const { setHasGameStarted, userId } = useContext(GameContext);
-  const { initializeArtists } = useInitialArtists();
-  const { getLeaderboard } = useLeaderboardCache();
+  const { setHasGameStarted, initializeArtists } = useContext(GameContext);
+
   useEffect(() => {
     initializeArtists();
-  }, []);
+  }, [initializeArtists]);
 
-  const handleStart = async () => {
-    
+  const handleStart = () => {
     setHasGameStarted(true);
   };
 

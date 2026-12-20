@@ -5,7 +5,7 @@ import { Listeners } from "./Listeners";
 import { GameContext } from "@/App";
 
 const RightArtist = (props: GuessArtist) => {
-  const { artist, image_url, listeners, guessAnswer } = props;
+  const { artist, image_url, listeners, guessAnswer, isGuessing } = props;
 
   const { isButtonVisible } = useContext(GameContext);
 
@@ -26,7 +26,8 @@ const RightArtist = (props: GuessArtist) => {
         <>
           <button
             type="button"
-            className="m-1 mt-4 w-full max-w-[10rem] transform cursor-pointer rounded-full bg-[#59ac51] py-2 text-lg font-bold text-white drop-shadow-md transition duration-200 hover:scale-105 hover:bg-[#3e7938]"
+            disabled={isGuessing}
+            className="m-1 mt-4 w-full max-w-[10rem] transform cursor-pointer rounded-full bg-[#59ac51] py-2 text-lg font-bold text-white drop-shadow-md transition duration-200 hover:scale-105 hover:bg-[#3e7938] disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:scale-100"
             onClick={() => guessAnswer(true)}
           >
             <div className="flex items-center justify-center">
@@ -36,7 +37,8 @@ const RightArtist = (props: GuessArtist) => {
 
           <button
             type="button"
-            className="m-1 w-full max-w-[10rem] transform cursor-pointer rounded-full bg-[#c75555] py-2 text-lg font-bold text-white drop-shadow-md transition duration-200 hover:scale-105 hover:bg-[#933f3f]"
+            disabled={isGuessing}
+            className="m-1 w-full max-w-[10rem] transform cursor-pointer rounded-full bg-[#c75555] py-2 text-lg font-bold text-white drop-shadow-md transition duration-200 hover:scale-105 hover:bg-[#933f3f] disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:scale-100"
             onClick={() => guessAnswer(false)}
           >
             <div className="flex items-center justify-center">

@@ -1,7 +1,6 @@
 import { GameContext } from "@/App";
 import { useContext, useEffect } from "react";
 import Leaderboard from "@/components/Leaderboard";
-import { useInitialArtists } from "@/hooks/useInitialArtists";
 
 const Lost = () => {
   const {
@@ -10,14 +9,14 @@ const Lost = () => {
     score,
     setScore,
     setPendingBestScore,
+    initializeArtists,
   } = useContext(GameContext);
-  const { initializeArtists } = useInitialArtists();
 
   useEffect(() => {
     initializeArtists();
-  }, []);
+  }, [initializeArtists]);
 
-  const resetGame = async () => {
+  const resetGame = () => {
     setScore(0);
     setPendingBestScore(null);
     setHasUserLost(false);

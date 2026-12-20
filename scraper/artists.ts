@@ -1,5 +1,3 @@
-import { M } from "vite-node/types-e6d31da0";
-
 export const spotifyArtistsList = [
   "https://open.spotify.com/artist/1bAftSH8umNcGZ0uyV7LMg", // Duki
   "https://open.spotify.com/artist/716NhGYqD1jl2wI1Qkgq36", // Bizarrap

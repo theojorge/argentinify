@@ -6,6 +6,7 @@ import Game from "./pages/Game";
 import Lost from "./pages/Lost";
 import { GameContextType, Artist } from "./utils/Types";
 import { useUserId } from "./hooks/useUserId";
+import { useInitialArtists } from "./hooks/useInitialArtists";
 
 export const GameContext = createContext<GameContextType>({
   hasGameStarted: false,
@@ -23,6 +24,10 @@ export const GameContext = createContext<GameContextType>({
   InitialLeftArtist: null,
   setInitialLeftArtist: () => {},
   userId: "",
+  fetchRandomArtist: async () => null,
+  initializeArtists: async () => {},
+  isInitializingArtists: false,
+  initialArtistsError: null,
 });
 
 const App = () => {
@@ -38,6 +43,12 @@ const App = () => {
     null
   );
   const userId = useUserId();
+  const {
+    initializeArtists,
+    fetchRandomArtist,
+    isLoading: isInitializingArtists,
+    error: initialArtistsError,
+  } = useInitialArtists({ setInitialLeftArtist, setInitialRightArtist });
 
   const contextValue = useMemo(() => {
     return {
@@ -56,6 +67,10 @@ const App = () => {
       InitialLeftArtist,
       setInitialLeftArtist,
       userId,
+      fetchRandomArtist,
+      initializeArtists,
+      isInitializingArtists,
+      initialArtistsError,
     };
   }, [
     hasGameStarted,
@@ -66,6 +81,10 @@ const App = () => {
     InitialRightArtist,
     InitialLeftArtist,
     userId,
+    fetchRandomArtist,
+    initializeArtists,
+    isInitializingArtists,
+    initialArtistsError,
   ]);
 
   return (

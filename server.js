@@ -4,10 +4,21 @@ const cors = require("cors");
 const path = require("path");
 const compression = require("compression");
 const rateLimit = require("express-rate-limit");
+const {
+  normalizeUserId,
+  validateScorePayload,
+  validateRecommendationPayload,
+  validateExcludeIds,
+  formatLeaderboard,
+} = require("./lib/validation");
 require("dotenv").config();
 
 const app = express();
 const port = process.env.PORT || 5000;
+
+// Render (y otros proxies) agregan X-Forwarded-For; sin esto el rate limit
+// agrupa a todos los usuarios bajo la IP del proxy.
+app.set("trust proxy", 1);
 
 // Compression para todas las respuestas
 app.use(compression());
@@ -32,10 +43,8 @@ const apiLimiter = rateLimit({
 app.use("/api/", apiLimiter);
 
 const cache = {
-  leaderboard: null,
+  leaderboard: null, // top 10 de scores (documentos lean, incluye userId interno)
   leaderboardExpiry: 0,
-  artistsCount: null,
-  artistsCountExpiry: 0,
 };
 
 const CACHE_TTL = 60000; // 1 minuto
@@ -82,9 +91,6 @@ const artistSchema = new mongoose.Schema(
   { suppressReservedKeysWarning: true }
 );
 
-// Índices para mejor performance
-artistSchema.index({ spotifyId: 1 });
-
 const Artist = mongoose.model("Artist", artistSchema);
 
 // Schema para el leaderboard
@@ -94,9 +100,8 @@ const leaderboardSchema = new mongoose.Schema({
   score: { type: Number, required: true },
 });
 
-// Índices para mejor performance
+// Índice para ordenar el ranking (userId ya es unique en el schema)
 leaderboardSchema.index({ score: -1 });
-leaderboardSchema.index({ userId: 1 }, { unique: true });
 
 const Leaderboard = mongoose.model("Leaderboard", leaderboardSchema);
 
@@ -123,10 +128,74 @@ const ArtistRecommendation = mongoose.model(
   artistRecommendationSchema
 );
 
+const getTopScores = async () =>
+  Leaderboard.find().sort({ score: -1 }).limit(10).lean();
+
+const getTopScoresCached = async () => {
+  const now = Date.now();
+  if (cache.leaderboard && cache.leaderboardExpiry > now) {
+    return cache.leaderboard;
+  }
+
+  const scores = await getTopScores();
+  cache.leaderboard = scores;
+  cache.leaderboardExpiry = now + CACHE_TTL;
+  return scores;
+};
+
+const setLeaderboardCache = (scores) => {
+  cache.leaderboard = scores;
+  cache.leaderboardExpiry = Date.now() + CACHE_TTL;
+};
+
+const invalidateLeaderboardCache = () => {
+  cache.leaderboard = null;
+  cache.leaderboardExpiry = 0;
+};
+
+// Calcula la posición y estado del usuario sin cargar todo el leaderboard.
+const getUserInfo = async (userId) => {
+  const userScore = await Leaderboard.findOne({ userId }).lean();
+  if (!userScore) {
+    return null;
+  }
+
+  const [betterCount, totalPlayers] = await Promise.all([
+    Leaderboard.countDocuments({ score: { $gt: userScore.score } }),
+    Leaderboard.countDocuments(),
+  ]);
+
+  const position = betterCount + 1;
+  const isInTop10 = position <= 10;
+
+  let canRecommend = false;
+  if (isInTop10) {
+    const existingRecommendation = await ArtistRecommendation.exists({
+      userId,
+    });
+    canRecommend = !existingRecommendation;
+  }
+
+  return {
+    position,
+    totalPlayers,
+    score: userScore.score,
+    username: userScore.username,
+    isInTop10,
+    canRecommend,
+  };
+};
+
 // Ruta para obtener un artista aleatorio (OPTIMIZADA)
 app.post("/api/artists/random", async (req, res) => {
   try {
-    const { excludeIds = [], includeListeners = true } = req.body;
+    const excludeValidation = validateExcludeIds(req.body?.excludeIds);
+    if (!excludeValidation.valid) {
+      return res.status(400).json({ error: excludeValidation.error });
+    }
+
+    const excludeIds = excludeValidation.value;
+    const includeListeners = req.body?.includeListeners !== false;
 
     // Definir la proyección
     const projection = {
@@ -145,11 +214,21 @@ app.post("/api/artists/random", async (req, res) => {
     if (count === 0) {
       // Si no hay artistas disponibles, resetear y obtener cualquier artista
       const totalCount = await Artist.countDocuments();
+      if (totalCount === 0) {
+        return res.status(404).json({ error: "No hay artistas disponibles" });
+      }
+
       const randomSkip = Math.floor(Math.random() * totalCount);
       const artist = await Artist.findOne()
         .skip(randomSkip)
         .select(projection)
         .lean();
+
+      if (!artist) {
+        return res
+          .status(404)
+          .json({ error: "No se pudo obtener un artista aleatorio" });
+      }
 
       console.log("[API] Reseteando lista de artistas");
       return res.json({ ...artist, reset: true });
@@ -164,6 +243,12 @@ app.post("/api/artists/random", async (req, res) => {
       .select(projection)
       .lean();
 
+    if (!artist) {
+      return res
+        .status(404)
+        .json({ error: "No se pudo obtener un artista aleatorio" });
+    }
+
     console.log(`[API] Enviando artista aleatorio: ${artist.artist}`);
     res.json(artist);
   } catch (error) {
@@ -175,10 +260,12 @@ app.post("/api/artists/random", async (req, res) => {
 // Ruta para obtener listeners de un artista
 app.post("/api/artists/listeners", async (req, res) => {
   try {
-    const { spotifyId } = req.body;
+    const rawSpotifyId = req.body?.spotifyId;
+    const spotifyId =
+      typeof rawSpotifyId === "string" ? rawSpotifyId.trim() : "";
 
     // Validar que spotifyId esté presente
-    if (!spotifyId || typeof spotifyId !== "string") {
+    if (!spotifyId || spotifyId.length > 128) {
       return res.status(400).json({ error: "Se requiere un spotifyId válido" });
     }
 
@@ -218,75 +305,23 @@ app.post("/api/artists/listeners", async (req, res) => {
 // Ruta para obtener todos los puntajes del leaderboard
 app.get("/api/leaderboard", async (req, res) => {
   try {
-    const now = Date.now();
-
-    // Usar caché si está disponible y no ha expirado
-    if (cache.leaderboard && cache.leaderboardExpiry > now) {
-      console.log("[API] Usando leaderboard desde caché");
-      return res.json(cache.leaderboard);
-    }
-
-    // Si no hay caché válido, consultar la base de datos
-    const scores = await Leaderboard.find()
-      .sort({ score: -1 })
-      .limit(10)
-      .lean();
-    const formattedScores = scores.map((doc) => ({
-      userId: doc.userId.toString(),
-      username: doc.username,
-      score: doc.score,
-    }));
-
-    // Obtener todos los scores para calcular posiciones
-    const allScores = await Leaderboard.find().sort({ score: -1 }).lean();
-
-    // Si se proporciona userId, calcular su posición y estado de recomendación
     const { userId } = req.query;
-    let userInfo = null;
+    let currentUserId = null;
 
-    if (userId) {
-      const userIndex = allScores.findIndex(
-        (score) => score.userId.toString() === userId
-      );
-
-      if (userIndex !== -1) {
-        const userPosition = userIndex + 1;
-        const userScore = allScores[userIndex];
-        const isInTop10 = userPosition <= 10;
-
-        // Verificar si puede recomendar
-        let canRecommend = false;
-        if (isInTop10) {
-          const existingRecommendation = await ArtistRecommendation.findOne({
-            userId: userId,
-          });
-          canRecommend = !existingRecommendation;
-        }
-
-        userInfo = {
-          position: userPosition,
-          totalPlayers: allScores.length,
-          score: userScore.score,
-          username: userScore.username,
-          isInTop10: isInTop10,
-          canRecommend: canRecommend,
-        };
+    if (userId !== undefined) {
+      currentUserId = normalizeUserId(userId);
+      if (!currentUserId) {
+        return res.status(400).json({ error: "userId inválido" });
       }
     }
 
-    const responseData = {
-      leaderboard: formattedScores,
-      userInfo: userInfo,
-    };
+    const scores = await getTopScoresCached();
+    const userInfo = currentUserId ? await getUserInfo(currentUserId) : null;
 
-    // Guardar en caché
-    cache.leaderboard = { leaderboard: formattedScores };
-    cache.leaderboardExpiry = now + CACHE_TTL;
-
-    console.log(
-      `[API] Enviando ${formattedScores.length} puntajes del leaderboard (guardado en caché)`
-    );
-    res.json(responseData);
+    res.json({
+      leaderboard: formatLeaderboard(scores, currentUserId),
+      userInfo,
+    });
   } catch (error) {
     console.error("[API] Error al obtener leaderboard:", error);
     res.status(500).json({ error: "Error al obtener el leaderboard" });
@@ -295,24 +330,21 @@ app.get("/api/leaderboard", async (req, res) => {
 
 // Ruta para actualizar o crear un puntaje en el leaderboard
 app.post("/api/leaderboard", async (req, res) => {
-  const { userId, username, score } = req.body;
-
-  if (!userId || !username || score === undefined) {
-    console.log("[API] Solicitud incompleta:", req.body);
-    return res.status(400).json({ error: "Faltan datos requeridos" });
+  const validation = validateScorePayload(req.body);
+  if (!validation.valid) {
+    return res.status(400).json({ error: validation.error });
   }
+
+  const { userId, username, score } = validation.value;
 
   try {
     // Buscar si ya existe un registro para este userId
-    const existingScore = await Leaderboard.findOne({ userId: userId });
+    const existingScore = await Leaderboard.findOne({ userId });
 
     if (existingScore) {
       // Si el nuevo score es mayor, actualizar el registro existente
       if (score > existingScore.score) {
-        await Leaderboard.updateOne(
-          { userId: userId },
-          { score: score, username: username }
-        );
+        await Leaderboard.updateOne({ userId }, { $set: { score, username } });
         console.log(
           `[API] Puntaje actualizado para userId: ${userId} (${existingScore.score} -> ${score})`
         );
@@ -323,71 +355,29 @@ app.post("/api/leaderboard", async (req, res) => {
       }
     } else {
       // Si no existe, crear un nuevo registro
-      await Leaderboard.create({ userId: userId, username, score });
+      await Leaderboard.create({ userId, username, score });
       console.log(
         `[API] Nueva entrada creada para userId: ${userId} con score: ${score}`
       );
     }
 
     // Invalidar caché del leaderboard
-    cache.leaderboard = null;
-    cache.leaderboardExpiry = 0;
+    invalidateLeaderboardCache();
 
-    // Obtener el leaderboard actualizado
-    const updatedScores = await Leaderboard.find()
-      .sort({ score: -1 })
-      .limit(10)
-      .lean();
-    const formattedScores = updatedScores.map((doc) => ({
-      userId: doc.userId.toString(),
-      username: doc.username,
-      score: doc.score,
-    }));
+    // Obtener el leaderboard actualizado y refrescar caché
+    const updatedScores = await getTopScores();
+    setLeaderboardCache(updatedScores);
 
-    // Actualizar caché con los nuevos datos
-    cache.leaderboard = { leaderboard: formattedScores };
-    cache.leaderboardExpiry = Date.now() + CACHE_TTL;
-
-    // Calcular información del usuario actualizado
-    const allScores = await Leaderboard.find().sort({ score: -1 }).lean();
-    const userIndex = allScores.findIndex(
-      (score) => score.userId.toString() === userId
-    );
-
-    let userInfo = null;
-    if (userIndex !== -1) {
-      const userPosition = userIndex + 1;
-      const userScore = allScores[userIndex];
-      const isInTop10 = userPosition <= 10;
-
-      // Verificar si puede recomendar
-      let canRecommend = false;
-      if (isInTop10) {
-        const existingRecommendation = await ArtistRecommendation.findOne({
-          userId: userId,
-        });
-        canRecommend = !existingRecommendation;
-      }
-
-      userInfo = {
-        position: userPosition,
-        totalPlayers: allScores.length,
-        score: userScore.score,
-        username: userScore.username,
-        isInTop10: isInTop10,
-        canRecommend: canRecommend,
-      };
-    }
-
-    const responseData = {
-      leaderboard: formattedScores,
-      userInfo: userInfo,
-    };
+    const userInfo = await getUserInfo(userId);
+    const formattedScores = formatLeaderboard(updatedScores, userId);
 
     console.log(
       `[API] Enviando ${formattedScores.length} puntajes actualizados con información del usuario`
     );
-    res.json(responseData);
+    res.json({
+      leaderboard: formattedScores,
+      userInfo,
+    });
   } catch (error) {
     console.error("[API] Error al actualizar leaderboard:", error);
     res.status(500).json({ error: "Error al actualizar el leaderboard" });
@@ -396,16 +386,17 @@ app.post("/api/leaderboard", async (req, res) => {
 
 // Ruta para guardar recomendaciones de artistas
 app.post("/api/recommendations", async (req, res) => {
-  const { userId, username, artistName } = req.body;
-
-  if (!userId || !username || !artistName) {
-    return res.status(400).json({ error: "Faltan datos requeridos" });
+  const validation = validateRecommendationPayload(req.body);
+  if (!validation.valid) {
+    return res.status(400).json({ error: validation.error });
   }
+
+  const { userId, artistName } = validation.value;
 
   try {
     // Verificar si el usuario ya ha recomendado antes
     const existingRecommendation = await ArtistRecommendation.findOne({
-      userId: userId,
+      userId,
     });
     if (existingRecommendation) {
       return res
@@ -413,39 +404,36 @@ app.post("/api/recommendations", async (req, res) => {
         .json({ error: "Ya has enviado una recomendación anteriormente" });
     }
 
-    // Verificar si el usuario está en el top 10
+    // Verificar si el usuario está en el top 10 y obtener su username real
     const topScores = await Leaderboard.find()
       .sort({ score: -1 })
       .limit(10)
       .lean();
-    const isInTop10 = topScores.some(
-      (score) => score.userId.toString() === userId
+    const topEntry = topScores.find(
+      (entry) => entry.userId.toString() === userId
     );
 
-    if (!isInTop10) {
+    if (!topEntry) {
       return res
         .status(403)
         .json({ error: "Debes estar en el top 10 para recomendar artistas" });
     }
 
-    // Limpiar el nombre del artista
-    const cleanArtistName = artistName.replace(/^["']|["']$/g, "").trim();
-
-    // Crear la recomendación
+    // Crear la recomendación usando el username guardado en el leaderboard
     const recommendation = await ArtistRecommendation.create({
       userId,
-      username,
-      artistName: cleanArtistName,
+      username: topEntry.username,
+      artistName,
     });
 
     console.log(
-      `[API] Recomendación creada: ${username} recomendó ${cleanArtistName}`
+      `[API] Recomendación creada: ${topEntry.username} recomendó ${artistName}`
     );
 
     res.status(201).json({
       message: "Recomendación guardada exitosamente",
       recommendation: {
-        artistName: cleanArtistName,
+        artistName,
         status: recommendation.status,
         recommendedAt: recommendation.recommendedAt,
       },
@@ -463,12 +451,27 @@ app.post("/api/recommendations", async (req, res) => {
   }
 });
 
+// Rutas de API inexistentes devuelven JSON en vez de index.html
+app.use("/api", (req, res) => {
+  res.status(404).json({ error: "Ruta no encontrada" });
+});
+
 // Servir archivos estáticos de React
 app.use(express.static(path.join(__dirname, "dist")));
 
 // Ruta catch-all para React Router
 app.get("*", (req, res) => {
   res.sendFile(path.join(__dirname, "dist", "index.html"));
+});
+
+// Manejo de JSON inválido y errores no capturados
+app.use((err, req, res, next) => {
+  if (err instanceof SyntaxError && err.status === 400 && "body" in err) {
+    return res.status(400).json({ error: "JSON inválido" });
+  }
+
+  console.error("[Server] Error no manejado:", err);
+  res.status(500).json({ error: "Error interno del servidor" });
 });
 
 app.listen(port, () => {

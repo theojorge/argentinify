@@ -15,7 +15,12 @@ export interface Listeners {
 
 export interface GuessArtist extends Artist {
   guessAnswer: (guess: boolean) => void;
+  isGuessing?: boolean;
 }
+
+export type FetchRandomArtist = (
+  includeListeners?: boolean
+) => Promise<Artist | null>;
 
 export interface GameContextType {
   hasGameStarted: boolean;
@@ -33,4 +38,8 @@ export interface GameContextType {
   InitialLeftArtist: Artist | null;
   setInitialLeftArtist: (artist: Artist | null) => void;
   userId: string;
+  fetchRandomArtist: FetchRandomArtist;
+  initializeArtists: () => Promise<void>;
+  isInitializingArtists: boolean;
+  initialArtistsError: string | null;
 }
